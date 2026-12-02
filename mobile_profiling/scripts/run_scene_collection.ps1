@@ -29,7 +29,7 @@ $ADB = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 
 $Scene = $Scene.ToLowerInvariant()
 
-$StageRoot = Join-Path $env:USERPROFILE "Downloads\thesis-3dgs-mobile-staging"
+$StageRoot = Join-Path $Repo "mobile_profiling\staging"
 $CameraJson = Join-Path $StageRoot "$Scene\cameras.json"
 
 if (-not $DryRun -and -not (Test-Path $CameraJson)) {

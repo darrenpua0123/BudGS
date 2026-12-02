@@ -5,7 +5,7 @@ $FinalRoot = Join-Path $Repo "mobile_profiling\final"
 $OutputDir = Join-Path $Repo "mobile_profiling\aggregated"
 $OutputCsv = Join-Path $OutputDir "final_dataset.csv"
 
-$StageRoot = Join-Path $env:USERPROFILE "Downloads\thesis-3dgs-mobile-staging"
+$StageRoot = Join-Path $Repo "mobile_profiling\staging"
 
 function Get-FailureClass {
     param(

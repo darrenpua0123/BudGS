@@ -9,7 +9,7 @@ $Tags = @("100", "075", "050", "025")
 
 $Repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $SceneCollection = Join-Path $PSScriptRoot "run_scene_collection.ps1"
-$StageRoot = Join-Path $env:USERPROFILE "Downloads\thesis-3dgs-mobile-staging"
+$StageRoot = Join-Path $Repo "mobile_profiling\staging"
 
 $ADB = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 $Package = "com.msplat.gaussiansplatting"
