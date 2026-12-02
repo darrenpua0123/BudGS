@@ -1,9 +1,22 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param(
+    [string]$OutputCsv = "",
+    [switch]$Overwrite
+)
+
+$ErrorActionPreference = "Stop"
 
 $Repo = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $FinalRoot = Join-Path $Repo "mobile_profiling\final"
-$OutputDir = Join-Path $Repo "mobile_profiling\aggregated"
-$OutputCsv = Join-Path $OutputDir "final_dataset.csv"
+if ([string]::IsNullOrWhiteSpace($OutputCsv)) {
+    $OutputCsv = Join-Path $Repo "mobile_profiling\aggregated\final_dataset.csv"
+}
+
+$OutputCsv = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputCsv)
+$OutputDir = Split-Path -Parent $OutputCsv
+
+if ((Test-Path -LiteralPath $OutputCsv) -and -not $Overwrite) {
+    throw "Output already exists: $OutputCsv. Specify a different -OutputCsv or explicitly use -Overwrite."
+}
 
 $StageRoot = Join-Path $Repo "mobile_profiling\staging"
 
