@@ -604,6 +604,7 @@ struct TextureDesc
 	bool            isDepthStencil    = false;
 	bool            isStorageImage    = false;
 	bool            isInputAttachment = false;
+	bool            isCopySource       = false;
 	bool            isCubeMap         = false;
 	const void     *initialData       = nullptr;
 	size_t          initialDataSize   = 0;

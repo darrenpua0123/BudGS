@@ -114,6 +114,10 @@ VulkanTexture::VulkanTexture(VkDevice device, VmaAllocator allocator, const Text
 	{
 		imageInfo.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
 	}
+	if (desc.isCopySource)
+	{
+	        imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	}
 
 	VmaAllocationCreateInfo allocInfo{};
 	switch (desc.resourceUsage)

@@ -7,6 +7,7 @@
  */
 
 #include <android/asset_manager.h>
+#include <cstdlib>
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android_native_app_glue.h>
@@ -286,6 +287,137 @@ static AAssetManager            *g_assetManager = nullptr;
 // Extracted model paths, maps asset path to internal storage path
 static std::unordered_map<std::string, std::string> g_extractedModelPaths;
 
+struct ThesisProfileConfig
+{
+        std::string model           = "bicycle_rg100.ply";
+        std::string scene           = "unknown";
+        float       gaussianRatio   = 1.00f;
+        float       resolutionRatio = 0.25f;
+        float       targetFps       = 0.0f;
+        bool        showHud         = false;
+        float       cameraPosX      = 0.0f;
+        float       cameraPosY      = 0.0f;
+        float       cameraPosZ      = 3.0f;
+        float       cameraFrontX    = 0.0f;
+        float       cameraFrontY    = 0.0f;
+        float       cameraFrontZ    = -1.0f;
+        float       cameraUpX       = 0.0f;
+        float       cameraUpY       = 1.0f;
+        float       cameraUpZ       = 0.0f;
+        float       cameraFovY      = 45.0f;
+};
+
+static bool IsSupportedProfilingResolutionRatio(float ratio)
+{
+        return ratio == 1.00f || ratio == 0.75f || ratio == 0.50f || ratio == 0.25f;
+}
+
+static bool HandleThesisProfileFloat(const std::string &line, const char *key, float &output)
+{
+        const std::string prefix = std::string(key) + "=";
+        if (line.rfind(prefix, 0) != 0)
+        {
+                return false;
+        }
+
+        const std::string value = line.substr(prefix.size());
+        char *end = nullptr;
+        const float parsed = std::strtof(value.c_str(), &end);
+
+        if (end != value.c_str() && *end == '\0')
+        {
+                output = parsed;
+        }
+        else
+        {
+                LOGE("Invalid thesis profiling %s: %s", key, value.c_str());
+        }
+
+        return true;
+}
+
+static ThesisProfileConfig LoadThesisProfileConfig()
+{
+        ThesisProfileConfig config;
+        const std::string configPath = g_internalDataPath + "/thesis_profile.cfg";
+        std::ifstream file(configPath);
+
+        if (!file.is_open())
+        {
+                LOGI("Thesis profile config not found; using defaults.");
+                return config;
+        }
+
+        std::string line;
+        while (std::getline(file, line))
+        {
+                if (!line.empty() && line.back() == '\r')
+                {
+                        line.pop_back();
+                }
+
+                if (
+                    HandleThesisProfileFloat(line, "r_G", config.gaussianRatio) ||
+                    HandleThesisProfileFloat(line, "target_fps", config.targetFps) ||
+                    HandleThesisProfileFloat(line, "camera_px", config.cameraPosX) ||
+                    HandleThesisProfileFloat(line, "camera_py", config.cameraPosY) ||
+                    HandleThesisProfileFloat(line, "camera_pz", config.cameraPosZ) ||
+                    HandleThesisProfileFloat(line, "camera_front_x", config.cameraFrontX) ||
+                    HandleThesisProfileFloat(line, "camera_front_y", config.cameraFrontY) ||
+                    HandleThesisProfileFloat(line, "camera_front_z", config.cameraFrontZ) ||
+                    HandleThesisProfileFloat(line, "camera_up_x", config.cameraUpX) ||
+                    HandleThesisProfileFloat(line, "camera_up_y", config.cameraUpY) ||
+                    HandleThesisProfileFloat(line, "camera_up_z", config.cameraUpZ) ||
+                    HandleThesisProfileFloat(line, "camera_fov_y", config.cameraFovY))
+                {
+                        continue;
+                }
+
+                if (line.rfind("model=", 0) == 0)
+                {
+                        const std::string model = line.substr(6);
+                        if (!model.empty() &&
+                            model.find('/') == std::string::npos &&
+                            model.find('\\') == std::string::npos)
+                        {
+                                config.model = model;
+                        }
+                }
+                else if (line.rfind("scene=", 0) == 0)
+                {
+                        const std::string scene = line.substr(6);
+                        if (!scene.empty())
+                        {
+                                config.scene = scene;
+                        }
+                }
+                else if (line.rfind("show_hud=", 0) == 0)
+                {
+                        const std::string value = line.substr(9);
+                        config.showHud = (value == "1" || value == "true" || value == "True");
+                }
+                else if (line.rfind("r_R=", 0) == 0)
+                {
+                        const std::string value = line.substr(4);
+                        char *end = nullptr;
+                        const float ratio = std::strtof(value.c_str(), &end);
+
+                        if (end != value.c_str() &&
+                            *end == '\0' &&
+                            IsSupportedProfilingResolutionRatio(ratio))
+                        {
+                                config.resolutionRatio = ratio;
+                        }
+                        else
+                        {
+                                LOGE("Invalid thesis profiling r_R: %s", value.c_str());
+                        }
+                }
+        }
+
+        return config;
+}
+
 static bool FileExists(const char *path)
 {
 	struct stat buffer;
@@ -405,20 +537,51 @@ static void HandleAppCmd(android_app *androidApp, int32_t cmd)
 
 				g_app = new GaussianSplatRendererApp();
 				g_app->SetImGuiWindow(androidApp->window);
+				// Thesis profiling: hide overlay without changing Android pre-rotation behavior.
+				g_app->SetImGuiVisible(false);
+				// Thesis profiling: persist raw timing trace in app-private storage.
+				std::string tracePath = g_internalDataPath + "/thesis_trace.csv";
+				g_app->SetThesisTracePath(tracePath.c_str());
+                                // Thesis profiling configuration: resolve before renderer initialization.
+                                ThesisProfileConfig profileConfig = LoadThesisProfileConfig();
+                                g_app->SetProfilingResolutionRatio(profileConfig.resolutionRatio);
+                                g_app->SetBudgsHudConfig(
+                                    profileConfig.scene.c_str(),
+                                    profileConfig.gaussianRatio,
+                                    profileConfig.targetFps,
+                                    profileConfig.showHud);
+                                g_app->SetProfilingCamera(
+                                    msplat::math::vec3(profileConfig.cameraPosX, profileConfig.cameraPosY, profileConfig.cameraPosZ),
+                                    msplat::math::vec3(profileConfig.cameraFrontX, profileConfig.cameraFrontY, profileConfig.cameraFrontZ),
+                                    msplat::math::vec3(profileConfig.cameraUpX, profileConfig.cameraUpY, profileConfig.cameraUpZ),
+                                    profileConfig.cameraFovY);
 
-				// Extract default PLY file from assets to internal storage
-				const char *assetPath     = GaussianSplatRendererApp::GetDefaultAssetPath();
-				std::string plyOutputPath = GetExtractedModelPath(g_assetManager, assetPath);
+                                LOGI("THESIS_CAMERA pos=(%.4f,%.4f,%.4f) front=(%.4f,%.4f,%.4f) up=(%.4f,%.4f,%.4f) fov_y=%.4f",
+                                     profileConfig.cameraPosX, profileConfig.cameraPosY, profileConfig.cameraPosZ,
+                                     profileConfig.cameraFrontX, profileConfig.cameraFrontY, profileConfig.cameraFrontZ,
+                                     profileConfig.cameraUpX, profileConfig.cameraUpY, profileConfig.cameraUpZ,
+                                     profileConfig.cameraFovY);
 
-				if (plyOutputPath.empty())
-				{
-					LOGW("Failed to extract PLY file, will use test data");
-				}
+                                std::string assetPath = "models/" + profileConfig.model;
+                                std::string plyPath = GetExtractedModelPath(g_assetManager, assetPath.c_str());
 
-				if (!plyOutputPath.empty())
-				{
-					g_app->SetSplatPath(plyOutputPath.c_str());
-				}
+                                LOGI("THESIS_PROFILE_CONFIG model=%s scene=%s r_G=%.2f r_R=%.2f target_fps=%.1f show_hud=%d",
+                                     profileConfig.model.c_str(),
+                                     profileConfig.scene.c_str(),
+                                     profileConfig.gaussianRatio,
+                                     profileConfig.resolutionRatio,
+                                     profileConfig.targetFps,
+                                     profileConfig.showHud ? 1 : 0);
+
+                                if (!plyPath.empty())
+                                {
+                                        LOGI("Profiling startup model: %s", plyPath.c_str());
+                                        g_app->SetSplatPath(plyPath.c_str());
+                                }
+                                else
+                                {
+                                        LOGE("Failed to resolve profiling model: %s", assetPath.c_str());
+                                }
 
 				g_deviceManager = new app::DeviceManager(g_app);
 

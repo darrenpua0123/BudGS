@@ -47,6 +47,9 @@ class Camera
 	 */
 	void SetTarget(const math::vec3 &target);
 
+       // Sets an explicit camera pose, including roll.
+       void SetPose(const math::vec3 &position, const math::vec3 &front, const math::vec3 &up);
+
 	/**
 	 * @brief Configures perspective projection
 	 * @param fov Field of view in degrees

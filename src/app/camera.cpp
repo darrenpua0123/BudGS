@@ -94,6 +94,15 @@ void Camera::SetTarget(const math::vec3 &target)
 	UpdateViewMatrix();
 }
 
+void Camera::SetPose(const math::vec3 &position, const math::vec3 &front, const math::vec3 &up)
+{
+       m_position = position;
+       m_front    = math::Normalize(front);
+       m_right    = math::Normalize(math::Cross(m_front, up));
+       m_up       = math::Normalize(math::Cross(m_right, m_front));
+       UpdateViewMatrix();
+}
+
 void Camera::SetPerspectiveProjection(float fov, float aspect, float nearPlane, float farPlane)
 {
 	m_projectionMatrix = math::Perspective(math::Radians(fov), aspect, nearPlane, farPlane);

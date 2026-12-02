@@ -76,6 +76,12 @@ target_link_libraries(msplat_android PRIVATE
     ${log-lib}
 )
 
+# Windows may invoke clang++ through its 8.3 short name, hiding the "++" suffix.
+# Explicitly preserve C++ driver mode so the Android C++ runtime is linked.
+if(CMAKE_HOST_WIN32)
+    target_link_options(msplat_android PRIVATE "--driver-mode=g++")
+endif()
+
 if(ENABLE_SORT_VERIFICATION)
     target_compile_definitions(msplat_android PRIVATE ENABLE_SORT_VERIFICATION)
 endif()

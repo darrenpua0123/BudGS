@@ -26,7 +26,8 @@ fun findNewestNdk(minMajorVersion: Int = 27): String? {
 android {
     namespace = "com.msplat.gaussiansplatting"
     compileSdk = 34
-    ndkVersion = findNewestNdk(27) ?: "27.0.0"
+    // ndkVersion = findNewestNdk(27) ?: "27.0.0"
+    ndkVersion = "27.0.12077973"
 
     // Don't compress PLY/splat 3D models
     androidResources {

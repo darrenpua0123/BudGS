@@ -4,7 +4,9 @@
 #if !defined(__ANDROID__)
 #	include <GLFW/glfw3.h>
 #endif
+#include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <msplat/core/profiling/memory_profiler.h>
 #include <msplat/engine/scene/scene.h>
 #include <msplat/engine/sorting/splat_sort_backend.h>
@@ -59,7 +61,11 @@ bool GaussianSplatRendererApp::OnInit(app::DeviceManager *deviceManager)
 	deviceManager->GetPlatformAdapter()->GetFramebufferSize(&width, &height);
 	float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
 
+	#if defined(__ANDROID__)
+	m_camera.SetPerspectiveProjection(m_profilingCameraFovY, aspectRatio, 0.1f, 1000.0f);
+	#else
 	m_camera.SetPerspectiveProjection(45.0f, aspectRatio, 0.1f, 1000.0f);
+	#endif
 	m_camera.SetMovementSpeed(5.0f);
 	m_camera.SetMouseSensitivity(0.1f);
 
@@ -72,10 +78,7 @@ bool GaussianSplatRendererApp::OnInit(app::DeviceManager *deviceManager)
 	else if (m_splatPath.empty())
 	{
 #if defined(__ANDROID__)
-		// Android path should be set by android_main.cpp after extracting from APK assets
-		// If empty here, extraction failed and fall back to test data
-		LOG_INFO("No splat path set (extraction may have failed), creating test data...");
-		CreateTestSplatData();
+		LOG_INFO("No splat path set; starting with empty scene");
 #else
 		m_splatPath = GetDefaultAssetPath();
 #endif
@@ -135,20 +138,16 @@ bool GaussianSplatRendererApp::OnInit(app::DeviceManager *deviceManager)
 			LOG_INFO("Test positions set for comprehensive verification ({} positions)", m_testSplatPositions.size());
 		}
 	}
+	// Create quad index buffer for instanced rendering.
+	// Scene-independent: keep it ready even when starting with 0 splats.
+	container::vector<uint32_t> quadIndices = {0, 1, 2, 3};
 
-	// Create quad index buffer for instanced rendering
-	// Uses triangle strip topology: 0, 1, 2, 3 forms two triangles
-	if (m_scene->GetTotalSplatCount() > 0)
-	{
-		container::vector<uint32_t> quadIndices = {0, 1, 2, 3};
-
-		rhi::BufferDesc ibDesc{};
-		ibDesc.size        = quadIndices.size() * sizeof(uint32_t);
-		ibDesc.usage       = rhi::BufferUsage::INDEX;
-		ibDesc.indexType   = rhi::IndexType::UINT32;
-		ibDesc.initialData = quadIndices.data();
-		m_quadIndexBuffer  = device->CreateBuffer(ibDesc);
-	}
+	rhi::BufferDesc ibDesc{};
+	ibDesc.size        = quadIndices.size() * sizeof(uint32_t);
+	ibDesc.usage       = rhi::BufferUsage::INDEX;
+	ibDesc.indexType   = rhi::IndexType::UINT32;
+	ibDesc.initialData = quadIndices.data();
+	m_quadIndexBuffer  = device->CreateBuffer(ibDesc);
 
 	// Load splat rendering shaders
 	m_vertexShader   = m_shaderFactory->getOrCreateShader("shaders/compiled/splat_raster_vs", rhi::ShaderStage::VERTEX);
@@ -565,6 +564,9 @@ bool GaussianSplatRendererApp::OnInit(app::DeviceManager *deviceManager)
 		LOG_INFO("Compute rasterizer initialized for {} splats ({}x{})", m_scene->GetTotalSplatCount(), fbWidth, fbHeight);
 	}
 
+	// Thesis profiling render targets.
+	CreateProfilingRenderTargets();
+
 	if (m_imguiEnabled)
 	{
 		InitImGui();
@@ -845,8 +847,134 @@ void GaussianSplatRendererApp::ProcessPendingOperations()
 
 void GaussianSplatRendererApp::OnUpdate(float deltaTime)
 {
+	#if defined(__ANDROID__)
+	// Thesis profiling: fixed reproducible camera.
+	(void) deltaTime;
+	m_camera.SetPose(m_profilingCameraPosition,
+	                 m_profilingCameraFront,
+	                 m_profilingCameraUp);
+	#else
 	m_camera.Update(deltaTime, m_deviceManager->GetWindow());
+	#endif
 }
+
+
+#if defined(__ANDROID__)
+void GaussianSplatRendererApp::UpdateThesisFrameProfiler()
+{
+    if (m_thesisProfileComplete)
+    {
+        return;
+    }
+
+    if (!m_thesisProfileStarted)
+    {
+        m_thesisProfileTimer.start();
+        m_thesisLastBoundarySeconds = 0.0;
+        m_thesisFrameIntervalsMs.clear();
+        m_thesisFrameTimestampsMs.clear();
+        m_thesisProfileStarted = true;
+
+        LOG_INFO("THESIS_PROFILE_START warmup_s={:.0f} measure_s={:.0f} r_R={:.2f}",
+                 kThesisWarmupSeconds,
+                 kThesisMeasureSeconds,
+                 m_profilingResolutionRatio);
+        return;
+    }
+
+    const double nowSeconds = m_thesisProfileTimer.elapsedSeconds();
+    const double previousSeconds = m_thesisLastBoundarySeconds;
+    const double intervalMs = (nowSeconds - previousSeconds) * 1000.0;
+    m_thesisLastBoundarySeconds = nowSeconds;
+
+    const double measurementEnd =
+        kThesisWarmupSeconds + kThesisMeasureSeconds;
+
+    // Keep only complete frame intervals fully inside the measurement window.
+    if (previousSeconds >= kThesisWarmupSeconds &&
+        nowSeconds <= measurementEnd &&
+        intervalMs > 0.0)
+    {
+        m_thesisFrameIntervalsMs.push_back(intervalMs);
+        m_thesisFrameTimestampsMs.push_back((nowSeconds - kThesisWarmupSeconds) * 1000.0);
+    }
+
+    if (nowSeconds < measurementEnd)
+    {
+        return;
+    }
+
+    m_thesisProfileComplete = true;
+
+    if (m_thesisFrameIntervalsMs.empty())
+    {
+        LOG_INFO("THESIS_PROFILE_RESULT status=no_samples r_R={:.2f}",
+                 m_profilingResolutionRatio);
+        return;
+    }
+
+    container::vector<double> sorted = m_thesisFrameIntervalsMs;
+    std::sort(sorted.begin(), sorted.end());
+
+    double sumMs = 0.0;
+    for (double value : sorted)
+    {
+        sumMs += value;
+    }
+
+    const size_t count = sorted.size();
+    const double meanMs = sumMs / static_cast<double>(count);
+
+    const double medianMs =
+        (count % 2 == 0)
+            ? (sorted[count / 2 - 1] + sorted[count / 2]) * 0.5
+            : sorted[count / 2];
+
+    // Nearest-rank 95th percentile.
+    const size_t p95Index = ((95 * count + 99) / 100) - 1;
+    const double p95Ms = sorted[p95Index];
+
+    const double fpsEquivalent = 1000.0 / meanMs;
+
+    LOG_INFO(
+        "THESIS_PROFILE_RESULT status=ok r_R={:.2f} splats={} frames={} "
+        "mean_ms={:.3f} median_ms={:.3f} p95_ms={:.3f} fps_eq={:.3f}",
+        m_profilingResolutionRatio,
+        m_scene ? m_scene->GetTotalSplatCount() : 0,
+        count,
+        meanMs,
+        medianMs,
+        p95Ms,
+        fpsEquivalent);
+
+    if (!m_thesisTracePath.empty())
+    {
+        std::ofstream traceFile(m_thesisTracePath.c_str(), std::ios::trunc);
+
+        if (traceFile.is_open())
+        {
+            traceFile << "frame_index,timestamp_ms,frame_latency_ms\n";
+
+            for (size_t frameIndex = 0; frameIndex < count; ++frameIndex)
+            {
+                traceFile << frameIndex << ','
+                          << m_thesisFrameTimestampsMs[frameIndex] << ','
+                          << m_thesisFrameIntervalsMs[frameIndex] << '\n';
+            }
+
+            traceFile.close();
+            LOG_INFO("THESIS_TRACE_FILE status=ok path={} rows={}",
+                     m_thesisTracePath.c_str(),
+                     count);
+        }
+        else
+        {
+            LOG_INFO("THESIS_TRACE_FILE status=write_failed path={}",
+                     m_thesisTracePath.c_str());
+        }
+    }
+}
+#endif
 
 void GaussianSplatRendererApp::OnRender()
 {
@@ -867,8 +995,20 @@ void GaussianSplatRendererApp::OnRender()
 		return;
 	}
 
+	const bool useProfilingResolution =
+	    kProfilingResolutionEnabled &&
+	    m_rasterizationPipelineType == RasterizationPipelineType::HardwareRaster &&
+	    m_profilingRenderTargets[m_currentFrame].Get() != nullptr &&
+	    m_profilingRenderTargetViews[m_currentFrame].Get() != nullptr;
+	const uint32_t renderWidth  = useProfilingResolution ? m_profilingRenderWidth : width;
+	const uint32_t renderHeight = useProfilingResolution ? m_profilingRenderHeight : height;
+
 	// Wait for this frame slot to be free
 	m_inFlightFences[m_currentFrame]->Wait(UINT64_MAX);
+
+	#if defined(__ANDROID__)
+	UpdateThesisFrameProfiler();
+	#endif
 
 	m_fpsCounter.frame();
 
@@ -927,13 +1067,13 @@ void GaussianSplatRendererApp::OnRender()
 	ubo.view       = m_camera.GetViewMatrix();
 	ubo.projection = m_camera.GetProjectionMatrix();
 	ubo.projection[1][1] *= -1.0f;        // Flip the Y[1][1] component to match Vulkan's NDC
-	ubo.focal = {ubo.projection[0][0] * width * 0.5f,
-	             ubo.projection[1][1] * height * 0.5f};
+	ubo.focal = {ubo.projection[0][0] * renderWidth * 0.5f,
+	             ubo.projection[1][1] * renderHeight * 0.5f};
 
 	ubo.projection = preRotationMatrix * ubo.projection;
 
 	ubo.cameraPos          = math::vec4(m_camera.GetPosition(), 1.0f);
-	ubo.viewport           = {static_cast<float>(width), static_cast<float>(height)};
+	ubo.viewport           = {static_cast<float>(renderWidth), static_cast<float>(renderHeight)};
 	ubo.splatScale         = 1.0f;                 // Default scale factor
 	ubo.alphaCullThreshold = 1.0f / 255.0f;        // Default alpha cutoff
 	ubo.maxSplatRadius     = 2048.0f;              // Maximum splat radius in pixels
@@ -946,23 +1086,23 @@ void GaussianSplatRendererApp::OnRender()
 	switch (preTransform)
 	{
 		case rhi::SurfaceTransform::ROTATE_90:
-			// 90° CCW: basisViewport swapped, rotation applied
-			ubo.basisViewport  = {1.0f / height, 1.0f / width};
+			// 90Â° CCW: basisViewport swapped, rotation applied
+			ubo.basisViewport  = {1.0f / renderHeight, 1.0f / renderWidth};
 			ubo.screenRotation = {0.0f, 1.0f, -1.0f, 0.0f};        // mat2(0, 1, -1, 0)
 			break;
 		case rhi::SurfaceTransform::ROTATE_180:
-			// 180°: basisViewport unchanged, negate both axes
-			ubo.basisViewport  = {1.0f / width, 1.0f / height};
+			// 180Â°: basisViewport unchanged, negate both axes
+			ubo.basisViewport  = {1.0f / renderWidth, 1.0f / renderHeight};
 			ubo.screenRotation = {-1.0f, 0.0f, 0.0f, -1.0f};        // mat2(-1, 0, 0, -1)
 			break;
 		case rhi::SurfaceTransform::ROTATE_270:
-			// 270° CCW (90° CW): basisViewport swapped, rotation applied
-			ubo.basisViewport  = {1.0f / height, 1.0f / width};
+			// 270Â° CCW (90Â° CW): basisViewport swapped, rotation applied
+			ubo.basisViewport  = {1.0f / renderHeight, 1.0f / renderWidth};
 			ubo.screenRotation = {0.0f, -1.0f, 1.0f, 0.0f};        // mat2(0, -1, 1, 0)
 			break;
 		default:
 			// No rotation
-			ubo.basisViewport  = {1.0f / width, 1.0f / height};
+			ubo.basisViewport  = {1.0f / renderWidth, 1.0f / renderHeight};
 			ubo.screenRotation = {1.0f, 0.0f, 0.0f, 1.0f};        // Identity matrix
 			break;
 	}
@@ -1552,7 +1692,7 @@ void GaussianSplatRendererApp::OnRender()
 		cmdList->SetViewport(0, 0, static_cast<float>(width), static_cast<float>(height));
 		cmdList->SetScissor(0, 0, width, height);
 
-		if (m_imguiEnabled && m_showImGui)
+		if (m_imguiEnabled && (m_showImGui || m_showBudgsHud))
 		{
 			UpdateFpsHistory();
 			RenderImGui();
@@ -1689,10 +1829,19 @@ void GaussianSplatRendererApp::OnRender()
 		else
 		{
 			// === Normal back-to-front rendering mode ===
+			rhi::IRHITexture *hwRenderTarget =
+			    useProfilingResolution ? m_profilingRenderTargets[m_currentFrame].Get() : backBuffer;
+			rhi::IRHITextureView *hwRenderTargetView =
+			    useProfilingResolution ? m_profilingRenderTargetViews[m_currentFrame].Get() :
+			                             swapchain->GetBackBufferView(imageIndex);
+
 			// Transition to render target
 			rhi::TextureTransition renderTransition = {};
-			renderTransition.texture                = backBuffer;
-			renderTransition.before                 = rhi::ResourceState::Undefined;
+			renderTransition.texture                = hwRenderTarget;
+			renderTransition.before =
+			    useProfilingResolution && m_profilingRenderTargetInitialized[m_currentFrame]
+			        ? rhi::ResourceState::CopySource
+			        : rhi::ResourceState::Undefined;
 			renderTransition.after                  = rhi::ResourceState::RenderTarget;
 
 			cmdList->Barrier(
@@ -1705,19 +1854,19 @@ void GaussianSplatRendererApp::OnRender()
 			// Begin rendering
 			rhi::RenderingInfo renderingInfo{};
 			renderingInfo.colorAttachments.resize(1);
-			renderingInfo.colorAttachments[0].view                = swapchain->GetBackBufferView(imageIndex);
+			renderingInfo.colorAttachments[0].view                = hwRenderTargetView;
 			renderingInfo.colorAttachments[0].loadOp              = rhi::LoadOp::CLEAR;
 			renderingInfo.colorAttachments[0].storeOp             = rhi::StoreOp::STORE;
 			renderingInfo.colorAttachments[0].clearValue.color[0] = 0.0f;
 			renderingInfo.colorAttachments[0].clearValue.color[1] = 0.0f;
 			renderingInfo.colorAttachments[0].clearValue.color[2] = 0.0f;
 			renderingInfo.colorAttachments[0].clearValue.color[3] = 1.0f;
-			renderingInfo.renderAreaWidth                         = width;
-			renderingInfo.renderAreaHeight                        = height;
+			renderingInfo.renderAreaWidth                         = renderWidth;
+			renderingInfo.renderAreaHeight                        = renderHeight;
 
 			cmdList->BeginRendering(renderingInfo);
-			cmdList->SetViewport(0, 0, static_cast<float>(width), static_cast<float>(height));
-			cmdList->SetScissor(0, 0, width, height);
+			cmdList->SetViewport(0, 0, static_cast<float>(renderWidth), static_cast<float>(renderHeight));
+			cmdList->SetScissor(0, 0, renderWidth, renderHeight);
 
 			// Draw the splats using indexed procedural vertex generation if scene is not empty
 			if (splatCount > 0 && m_quadIndexBuffer)
@@ -1746,7 +1895,9 @@ void GaussianSplatRendererApp::OnRender()
 				}
 			}
 
-			if (m_imguiEnabled && m_showImGui)
+			if (!useProfilingResolution &&
+			    m_imguiEnabled &&
+			    (m_showImGui || m_showBudgsHud))
 			{
 				UpdateFpsHistory();
 				RenderImGui();
@@ -1754,6 +1905,78 @@ void GaussianSplatRendererApp::OnRender()
 			}
 
 			cmdList->EndRendering();
+
+			if (useProfilingResolution)
+			{
+			        m_profilingRenderTargetInitialized[m_currentFrame] = true;
+
+			        // Thesis profiling: upscale hardware render target to display backbuffer.
+			        rhi::TextureTransition copyTransitions[2]{};
+			        copyTransitions[0].texture = hwRenderTarget;
+			        copyTransitions[0].before  = rhi::ResourceState::RenderTarget;
+			        copyTransitions[0].after   = rhi::ResourceState::CopySource;
+			        copyTransitions[1].texture = backBuffer;
+			        copyTransitions[1].before  = rhi::ResourceState::Undefined;
+			        copyTransitions[1].after   = rhi::ResourceState::CopyDestination;
+
+			        cmdList->Barrier(
+			            rhi::PipelineScope::Graphics,
+			            rhi::PipelineScope::Copy,
+			            {},
+			            {copyTransitions, 2},
+			            {});
+
+			        rhi::TextureBlit blitRegion{};
+			        blitRegion.srcX1 = renderWidth;
+			        blitRegion.srcY1 = renderHeight;
+			        blitRegion.srcZ1 = 1;
+			        blitRegion.dstX1 = width;
+			        blitRegion.dstY1 = height;
+			        blitRegion.dstZ1 = 1;
+
+			        cmdList->BlitTexture(
+			            hwRenderTarget,
+			            backBuffer,
+			            {&blitRegion, 1},
+			            rhi::FilterMode::LINEAR);
+
+			        rhi::TextureTransition backbufferTransition{};
+			        backbufferTransition.texture = backBuffer;
+			        backbufferTransition.before  = rhi::ResourceState::CopyDestination;
+			        backbufferTransition.after   = rhi::ResourceState::RenderTarget;
+
+			        cmdList->Barrier(
+			            rhi::PipelineScope::Copy,
+			            rhi::PipelineScope::Graphics,
+			            {},
+			            {&backbufferTransition, 1},
+			            {});
+
+			        // Draw ImGui after the low-resolution render has been upscaled so
+			        // the BudGS HUD remains sharp at display resolution.
+			        if (m_imguiEnabled && (m_showImGui || m_showBudgsHud))
+			        {
+			            rhi::RenderingInfo overlayInfo{};
+			            overlayInfo.colorAttachments.resize(1);
+			            overlayInfo.colorAttachments[0].view =
+			                swapchain->GetBackBufferView(imageIndex);
+			            overlayInfo.colorAttachments[0].loadOp = rhi::LoadOp::LOAD;
+			            overlayInfo.colorAttachments[0].storeOp = rhi::StoreOp::STORE;
+			            overlayInfo.renderAreaWidth = width;
+			            overlayInfo.renderAreaHeight = height;
+
+			            cmdList->BeginRendering(overlayInfo);
+			            cmdList->SetViewport(
+			                0, 0, static_cast<float>(width), static_cast<float>(height));
+			            cmdList->SetScissor(0, 0, width, height);
+
+			            UpdateFpsHistory();
+			            RenderImGui();
+			            RenderImGuiToCommandBuffer(cmdList);
+
+			            cmdList->EndRendering();
+			        }
+			}
 		}
 
 		// End pipeline statistics query
@@ -1847,6 +2070,11 @@ void GaussianSplatRendererApp::OnShutdown()
 			}
 		}
 	}
+
+	for (auto &view : m_profilingRenderTargetViews)
+	        view = nullptr;
+	for (auto &texture : m_profilingRenderTargets)
+	        texture = nullptr;
 
 	m_renderPipeline = nullptr;
 	for (auto &ds : m_descriptorSets)
@@ -2666,6 +2894,61 @@ void GaussianSplatRendererApp::ReinitializeSortBackend(uint32_t newSplatCount)
 	}
 }
 
+void GaussianSplatRendererApp::CreateProfilingRenderTargets()
+{
+    if (!kProfilingResolutionEnabled)
+    {
+        return;
+    }
+
+    rhi::IRHIDevice    *device    = m_deviceManager->GetDevice();
+    rhi::IRHISwapchain *swapchain = m_deviceManager->GetSwapchain();
+    rhi::IRHITextureView *backbufferView = swapchain->GetBackBufferView(0);
+
+    const uint32_t displayWidth  = backbufferView->GetWidth();
+    const uint32_t displayHeight = backbufferView->GetHeight();
+
+    m_profilingRenderWidth =
+        static_cast<uint32_t>(static_cast<float>(displayWidth) * m_profilingResolutionRatio + 0.5f);
+    m_profilingRenderHeight =
+        static_cast<uint32_t>(static_cast<float>(displayHeight) * m_profilingResolutionRatio + 0.5f);
+
+    if (m_profilingRenderWidth == 0)
+        m_profilingRenderWidth = 1;
+    if (m_profilingRenderHeight == 0)
+        m_profilingRenderHeight = 1;
+
+    for (uint32_t frame = 0; frame < MAX_FRAMES_IN_FLIGHT; ++frame)
+    {
+        m_profilingRenderTargetViews[frame] = nullptr;
+        m_profilingRenderTargets[frame]     = nullptr;
+
+        rhi::TextureDesc texDesc{};
+        texDesc.width          = m_profilingRenderWidth;
+        texDesc.height         = m_profilingRenderHeight;
+        texDesc.format         = swapchain->GetBackBuffer(0)->GetFormat();
+        texDesc.resourceUsage  = rhi::ResourceUsage::Static;
+        texDesc.isRenderTarget = true;
+        texDesc.isCopySource   = true;
+
+        m_profilingRenderTargets[frame] = device->CreateTexture(texDesc);
+
+        rhi::TextureViewDesc viewDesc{};
+        viewDesc.texture    = m_profilingRenderTargets[frame].Get();
+        viewDesc.aspectMask = rhi::TextureAspect::COLOR;
+        m_profilingRenderTargetViews[frame] = device->CreateTextureView(viewDesc);
+    }
+
+    m_profilingRenderTargetInitialized.fill(false);
+
+    LOG_INFO("Thesis r_R={:.2f}: internal {}x{}, display {}x{}",
+             m_profilingResolutionRatio,
+             m_profilingRenderWidth,
+             m_profilingRenderHeight,
+             displayWidth,
+             displayHeight);
+}
+
 void GaussianSplatRendererApp::RecreateSwapchain()
 {
 	rhi::IRHIDevice    *device    = m_deviceManager->GetDevice();
@@ -2697,7 +2980,11 @@ void GaussianSplatRendererApp::RecreateSwapchain()
 
 	// Update camera aspect ratio
 	float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+	#if defined(__ANDROID__)
+	m_camera.SetPerspectiveProjection(m_profilingCameraFovY, aspectRatio, 0.1f, 1000.0f);
+	#else
 	m_camera.SetPerspectiveProjection(45.0f, aspectRatio, 0.1f, 1000.0f);
+	#endif
 
 	// Resize compute rasterizer if initialized
 	if (m_computeRasterizer && m_computeRasterizer->IsInitialized())
@@ -2707,6 +2994,8 @@ void GaussianSplatRendererApp::RecreateSwapchain()
 
 	// Resize transmittance culling resources
 	ResizeTransmCullingResources(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+
+	CreateProfilingRenderTargets();
 
 	LOG_INFO("Swapchain resized: {}x{}", width, height);
 }
@@ -3499,17 +3788,19 @@ void GaussianSplatRendererApp::RenderImGui()
 #endif
 	ImGui::NewFrame();
 
+	if (m_showImGui)
+	{
 #if defined(__ANDROID__)
-	// Scale up UI for mobile screens
-	ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowSize(ImVec2(900, 1200), ImGuiCond_FirstUseEver);
+		// Scale up the full controls window for mobile screens.
+		ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(900, 1200), ImGuiCond_FirstUseEver);
 #else
-	ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
-	ImGui::SetNextWindowSize(ImVec2(400, 500), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowSize(ImVec2(400, 500), ImGuiCond_FirstUseEver);
 #endif
 
-	if (ImGui::Begin("3DGS Renderer Controls", &m_showImGui))
-	{
+		if (ImGui::Begin("3DGS Renderer Controls", &m_showImGui))
+		{
 		ImGui::Text("Performance");
 		ImGui::Separator();
 
@@ -4192,8 +4483,55 @@ void GaussianSplatRendererApp::RenderImGui()
 		ImGui::BulletText("X: Toggle cross-backend verify");
 #	endif
 #endif
+		}
+		ImGui::End();
 	}
-	ImGui::End();
+
+#if defined(__ANDROID__)
+	if (m_showBudgsHud)
+	{
+		const float currentFps = static_cast<float>(m_fpsCounter.getFPS());
+		const float frameTimeMs = currentFps > 0.0f ? 1000.0f / currentFps : 0.0f;
+
+		ImGui::SetNextWindowPos(ImVec2(40, 40), ImGuiCond_Always);
+		ImGui::SetNextWindowBgAlpha(0.82f);
+
+		const ImGuiWindowFlags hudFlags =
+		    ImGuiWindowFlags_NoDecoration |
+		    ImGuiWindowFlags_AlwaysAutoResize |
+		    ImGuiWindowFlags_NoSavedSettings |
+		    ImGuiWindowFlags_NoFocusOnAppearing |
+		    ImGuiWindowFlags_NoNav |
+		    ImGuiWindowFlags_NoMove |
+		    ImGuiWindowFlags_NoInputs;
+
+		if (ImGui::Begin("##BudgsDeploymentHud", nullptr, hudFlags))
+		{
+			ImGui::TextUnformatted("BudGS Deployment");
+			ImGui::Separator();
+			ImGui::Text("Scene: %s", m_budgsScene.c_str());
+			if (m_budgsTargetFps > 0.0f)
+			{
+				ImGui::Text("Target: %.0f FPS", m_budgsTargetFps);
+			}
+			else
+			{
+				ImGui::TextUnformatted("Target: n/a");
+			}
+			ImGui::Text("Selected: rG %.2f | rR %.2f",
+			            m_budgsGaussianRatio,
+			            m_profilingResolutionRatio);
+			ImGui::Spacing();
+			ImGui::Text("Live FPS: %.1f", currentFps);
+			ImGui::Text("Frame Time: %.1f ms", frameTimeMs);
+			ImGui::Text("Splats: %u", m_scene ? m_scene->GetTotalSplatCount() : 0);
+			ImGui::Text("Render: %u x %u",
+			            m_profilingRenderWidth,
+			            m_profilingRenderHeight);
+		}
+		ImGui::End();
+	}
+#endif
 
 	ImGui::Render();
 }
@@ -4609,7 +4947,7 @@ void GaussianSplatRendererApp::RenderTransmittanceCulling(
 		cmdList->Draw(3, 0);
 
 		// Draw ImGui on top
-		if (m_imguiEnabled && m_showImGui)
+		if (m_imguiEnabled && (m_showImGui || m_showBudgsHud))
 		{
 			UpdateFpsHistory();
 			RenderImGui();

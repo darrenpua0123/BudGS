@@ -162,6 +162,40 @@ class GaussianSplatRendererApp : public app::IApplication
 		m_imguiEnabled = enabled;
 	}
 
+	void SetImGuiVisible(bool visible)
+	{
+	        m_showImGui = visible;
+	}
+
+	void SetBudgsHudConfig(const char *scene, float gaussianRatio, float targetFps, bool visible)
+	{
+		m_budgsScene         = scene ? scene : "unknown";
+		m_budgsGaussianRatio = gaussianRatio;
+		m_budgsTargetFps     = targetFps;
+		m_showBudgsHud       = visible;
+	}
+
+	#if defined(__ANDROID__)
+	void SetThesisTracePath(const char *path)
+	{
+	        m_thesisTracePath = path;
+	}
+
+       void SetProfilingResolutionRatio(float ratio)
+       {
+               m_profilingResolutionRatio = ratio;
+       }
+
+       void SetProfilingCamera(const math::vec3 &position, const math::vec3 &front,
+                               const math::vec3 &up, float fovY)
+       {
+               m_profilingCameraPosition = position;
+               m_profilingCameraFront    = front;
+               m_profilingCameraUp       = up;
+               m_profilingCameraFovY     = fovY;
+       }
+	#endif
+
 	bool IsImGuiEnabled() const
 	{
 		return m_imguiEnabled;
@@ -210,6 +244,25 @@ class GaussianSplatRendererApp : public app::IApplication
 	int                                                   m_currentSortMethod      = 0;        // 0=Prescan, 1=IntegratedScan
 	int                                                   m_currentShaderVariant   = 0;        // 0=Portable, 1=SubgroupOptimized
 	uint32_t                                              m_transmittanceStatsMode = 0;        // 0=off, 1=stats only, 2=stats+heatmap
+
+	// Thesis profiling: internal hardware render resolution.
+	#if defined(__ANDROID__)
+	static constexpr bool  kProfilingResolutionEnabled = true;
+	float                 m_profilingResolutionRatio   = 0.25f;
+       math::vec3 m_profilingCameraPosition = math::vec3(0.0f, 0.0f, 3.0f);
+       math::vec3 m_profilingCameraFront    = math::vec3(0.0f, 0.0f, -1.0f);
+       math::vec3 m_profilingCameraUp       = math::vec3(0.0f, 1.0f, 0.0f);
+       float      m_profilingCameraFovY     = 45.0f;
+	#else
+	static constexpr bool  kProfilingResolutionEnabled = false;
+	float                 m_profilingResolutionRatio   = 1.00f;
+	#endif
+	uint32_t m_profilingRenderWidth  = 0;
+	uint32_t m_profilingRenderHeight = 0;
+	std::array<rhi::TextureHandle, engine::k_maxFramesInFlight>     m_profilingRenderTargets;
+	std::array<rhi::TextureViewHandle, engine::k_maxFramesInFlight> m_profilingRenderTargetViews;
+	std::array<bool, engine::k_maxFramesInFlight>                   m_profilingRenderTargetInitialized{};
+	void CreateProfilingRenderTargets();
 
 	void SwitchBackend(BackendType newType);
 	void ProcessPendingOperations();
@@ -291,6 +344,20 @@ class GaussianSplatRendererApp : public app::IApplication
 
 	timer::Timer      m_applicationTimer;
 	timer::FPSCounter m_fpsCounter;
+
+	#if defined(__ANDROID__)
+	// Thesis profiling: synchronized frame-interval measurement.
+	static constexpr double kThesisWarmupSeconds = 15.0;
+	static constexpr double kThesisMeasureSeconds = 30.0;
+	timer::Timer              m_thesisProfileTimer;
+	container::vector<double> m_thesisFrameIntervalsMs;
+	container::vector<double> m_thesisFrameTimestampsMs;
+	container::string         m_thesisTracePath;
+	double                    m_thesisLastBoundarySeconds = 0.0;
+	bool                      m_thesisProfileStarted      = false;
+	bool                      m_thesisProfileComplete     = false;
+	void UpdateThesisFrameProfiler();
+	#endif
 	bool              m_sortingEnabled              = true;
 	bool              m_asyncComputeEnabled         = false;
 	bool              m_verifyNextSort              = false;
@@ -318,6 +385,7 @@ class GaussianSplatRendererApp : public app::IApplication
 	};
 #if defined(__ANDROID__)
 	static constexpr PredefinedModel k_predefinedModels[] = {
+	    {"Bicycle (r_G=1.00)", "models/bicycle_rg100.ply"},
 	    {"Flowers", "models/flowers_1.ply"},
 	    {"Train (30K)", "models/train_30000.ply"},
 	    {"Garden (7K)", "models/garden-7k.splat"},
@@ -369,7 +437,11 @@ class GaussianSplatRendererApp : public app::IApplication
 	// ImGui state
 	void *m_imguiDescriptorPool = nullptr;
 	bool  m_imguiEnabled        = true;        // Whether ImGui is initialized (set before OnInit)
-	bool  m_showImGui           = true;        // Whether ImGui is visible (runtime toggle)
+	bool  m_showImGui           = true;        // Whether the full controls window is visible
+	bool  m_showBudgsHud        = false;       // Compact thesis deployment HUD
+	container::string m_budgsScene = "unknown";
+	float m_budgsGaussianRatio = 1.00f;
+	float m_budgsTargetFps     = 0.0f;
 
 	// FPS history for graph
 	static constexpr size_t             FPS_HISTORY_SIZE  = 120;
