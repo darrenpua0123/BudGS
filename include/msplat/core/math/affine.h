@@ -1,0 +1,156 @@
+#pragma once
+
+#include "matrix.h"
+#include "quaternion.h"
+#include "vector.h"
+
+namespace msplat::math
+{
+
+// Affine transform class
+class Transform
+{
+  public:
+	vec3 position{0.0f};
+	quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+	vec3 scale{1.0f};
+
+	// Constructors
+	Transform() = default;
+	Transform(const vec3 &pos) :
+	    position(pos)
+	{}
+	Transform(const vec3 &pos, const quat &rot) :
+	    position(pos), rotation(rot)
+	{}
+	Transform(const vec3 &pos, const quat &rot, const vec3 &scl) :
+	    position(pos), rotation(rot), scale(scl)
+	{}
+
+	// Create transformation matrix
+	mat4 toMatrix() const
+	{
+		mat4 t = Translate(position);
+		mat4 r = QuatToMat4(rotation);
+		mat4 s = math::Scale(scale);
+		return t * r * s;
+	}
+
+	// Create inverse transformation matrix
+	mat4 toInverseMatrix() const
+	{
+		mat4 invS = math::Scale(vec3(1.0f) / scale);
+		mat4 invR = QuatToMat4(QuatConjugate(rotation));
+		mat4 invT = Translate(-position);
+		return invS * invR * invT;
+	}
+
+	// Transform a point
+	vec3 transformPoint(const vec3 &point) const
+	{
+		return position + QuatRotate(rotation, scale * point);
+	}
+
+	// Transform a direction (no translation, no scale)
+	vec3 transformDirection(const vec3 &direction) const
+	{
+		return QuatRotate(rotation, direction);
+	}
+
+	// Transform a normal (inverse transpose)
+	vec3 transformNormal(const vec3 &normal) const
+	{
+		return QuatRotate(rotation, normal / scale);
+	}
+
+	// Inverse transform operations
+	vec3 inverseTransformPoint(const vec3 &point) const
+	{
+		return (QuatRotate(QuatConjugate(rotation), point - position)) / scale;
+	}
+
+	vec3 inverseTransformDirection(const vec3 &direction) const
+	{
+		return QuatRotate(QuatConjugate(rotation), direction);
+	}
+
+	// Combine transforms
+	Transform operator*(const Transform &other) const
+	{
+		Transform result;
+		result.scale    = scale * other.scale;
+		result.rotation = rotation * other.rotation;
+		result.position = position + QuatRotate(rotation, scale * other.position);
+		return result;
+	}
+
+	Transform &operator*=(const Transform &other)
+	{
+		*this = *this * other;
+		return *this;
+	}
+
+	// Interpolation
+	static Transform lerp(const Transform &a, const Transform &b, float t)
+	{
+		Transform result;
+		result.position = math::Lerp(a.position, b.position, t);
+		result.rotation = QuatSlerp(a.rotation, b.rotation, t);
+		result.scale    = math::Lerp(a.scale, b.scale, t);
+		return result;
+	}
+
+	// Create from matrix (approximation)
+	static Transform fromMatrix(const mat4 &matrix)
+	{
+		Transform result;
+
+		// Extract translation
+		result.position = vec3(matrix[3]);
+
+		// Extract scale
+		result.scale.x = glm::length(vec3(matrix[0]));
+		result.scale.y = glm::length(vec3(matrix[1]));
+		result.scale.z = glm::length(vec3(matrix[2]));
+
+		// Extract rotation (normalize the matrix first)
+		mat3 rotMatrix = mat3(
+		    vec3(matrix[0]) / result.scale.x,
+		    vec3(matrix[1]) / result.scale.y,
+		    vec3(matrix[2]) / result.scale.z);
+		result.rotation = MatToQuat(rotMatrix);
+
+		return result;
+	}
+
+	// Identity transform
+	static Transform identity()
+	{
+		return Transform();
+	}
+};
+
+// Create common transforms
+inline Transform MakeTranslation(const vec3 &translation)
+{
+	return Transform(translation);
+}
+
+inline Transform MakeRotation(const quat &rotation)
+{
+	return Transform(vec3(0.0f), rotation);
+}
+
+inline Transform MakeScale(const vec3 &scale)
+{
+	Transform t;
+	t.scale = scale;
+	return t;
+}
+
+inline Transform MakeScale(float scale)
+{
+	return MakeScale(vec3(scale));
+}
+
+}        // namespace msplat::math

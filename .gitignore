@@ -1,0 +1,100 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Linker files
+*.ilk
+
+# Debugger Files
+*.pdb
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# debug information files
+*.dwo
+
+# python
+__pycache__/
+
+# build directory
+build/
+
+# Android build artifacts
+android/.gradle/
+android/build/
+android/app/.cxx/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/
+
+# Android Studio/IntelliJ IDE files
+android/*.iml
+android/app/*.iml
+android/.idea/
+
+# Android package files
+android/*.apk
+android/*.aab
+android/*.ap_
+android/*.dex
+
+# Security-critical files
+android/*.keystore
+android/*.jks
+android/google-services.json
+
+# Other Android build artifacts
+android/.externalNativeBuild/
+android/captures/
+android/.navigation/
+android/output-metadata.json
+android/*.hprof
+android/*.log
+
+# AI/IDE generated directories/files
+.claude/
+CLAUDE.md
+GEMINI.md
+AGENTS.md
+.cursor/
+.vscode/
+.mcp.json
+.serena/
+.vs/
+
+# Ignore all compiled SPIR-V shader binaries
+shaders/compiled/*.spv
+examples/particles/shaders/compiled/*.spv
+
+# Large asset files, downloaded automatically by scripts/download_assets.py
+assets/splats/
+
+# References
+refs/
