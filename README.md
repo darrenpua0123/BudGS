@@ -111,14 +111,6 @@ Execute the following PowerShell commands from the repository root.
 .\mobile_profiling\scripts\run_scene_collection.ps1 -Scene bicycle -Mode final -RG 0.25,0.50 -RR 0.50,1.00 -N 3
 ```
 
-### Preview the remaining overnight experiments
-
-```powershell
-.\mobile_profiling\scripts\run_remaining_overnight.ps1 -DryRun
-```
-
-This script targets the Room, Stump, and Treehill scenes.
-
 ### Aggregate profiling and quality measurements
 
 ```powershell
