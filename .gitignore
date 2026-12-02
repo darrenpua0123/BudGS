@@ -98,3 +98,30 @@ assets/splats/
 
 # References
 refs/
+
+# BudGS temporary and backup files
+*.bak
+*.tmp
+
+# BudGS mobile profiling artifacts
+/mobile_profiling/staging/
+/mobile_profiling/execution/
+/mobile_profiling/pilot/
+/mobile_profiling/final/
+/mobile_profiling/aggregated/
+/mobile_profiling/validation/
+/mobile_profiling/thesis_profile.cfg
+
+# Python development
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
